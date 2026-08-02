@@ -151,19 +151,78 @@ See [`config.example.toml`](config.example.toml). The important ones:
 
 ## Building a wordlist
 
-Keep it small (< 50k) so cracking finishes fast on a Pi Zero. Use
-[`build_wordlist.sh`](build_wordlist.sh) to merge the most probable passwords
-from [SecLists](https://github.com/danielmiessler/SecLists) plus your own
-[`si_extras.txt`](si_extras.txt):
+Use [`build_wordlist.sh`](build_wordlist.sh) to merge a WiFi-specific
+password list and a general top-passwords list from
+[SecLists](https://github.com/danielmiessler/SecLists) with your own local
+extras file (see below):
 
 ```bash
-# on your workstation (needs SecLists, e.g. `apt install seclists`):
-./build_wordlist.sh top50k.txt
-scp top50k.txt pi@10.0.0.2:/root/wordlists/top50k.txt
+# on your workstation:
+./build_wordlist.sh top100k.txt
+scp top100k.txt pi@10.0.0.2:/root/wordlists/top100k.txt
 ```
 
-WPA-PSK passphrases are 8–63 chars, so the script filters out anything shorter
-than 8, dedups, and caps at `MAX` (default 50000).
+It looks for a local SecLists checkout first (`$SECLISTS`, default
+`/usr/share/seclists`); if the files aren't there it downloads just the two
+it needs straight from the SecLists repo (set `NO_DOWNLOAD=1` to disable
+that). WPA-PSK passphrases are 8–63 chars, so the script filters out
+anything shorter, dedups, and caps at `MAX` (default 100000, override with
+`MAX=...`).
+
+There's no dedicated Slovenian breach-based list in any public collection.
+`build_wordlist.sh` will pick up an optional `si_extras.txt` next to it if
+present (one password per line) — a hand-curated set (names, cities, ISP
+defaults, keyboard patterns, ...) works better than anything pulled from a
+leak. This file is intentionally **not** part of the repo (see
+`.gitignore`) — create your own locally with entries relevant to your
+target; it's never uploaded anywhere by these scripts.
+
+---
+
+## Workstation cracking (hashcat + GPU)
+
+If your workstation has a GPU, cracking captured handshakes there with
+`hashcat` is much faster than running `aircrack-ng` on the Pi itself. Three
+extra scripts (not part of the Pwnagotchi plugin, run only on your
+workstation) support this:
+
+**Requirements:** `sudo apt install hashcat hcxtools python3-tk`
+
+- **[`gui.py`](gui.py)** — a small Tkinter GUI. Point it at a mounted
+  Pwnagotchi SD card (it auto-detects one by looking for
+  `*/etc/pwnagotchi/config.toml` under `/media/*/*`) or a folder of pulled
+  pcaps. Pick exactly which captured network(s) to target, choose an attack
+  (wordlist + rule, mask/brute-force with a charset builder, hybrid
+  wordlist+mask, or raw custom `hashcat` arguments), and run it — with live
+  output and a persistent `crack_history.json` of everything cracked so far.
+  ```bash
+  python3 gui.py
+  ```
+- **[`pull_and_crack.sh`](pull_and_crack.sh)** — the same pull-convert-crack
+  pipeline as a headless CLI script, useful for automation:
+  ```bash
+  ./pull_and_crack.sh              # default wordlist
+  ./pull_and_crack.sh -r           # + rockyou.txt (auto-downloaded) + best64 rules
+  ./pull_and_crack.sh -m '?d?d?d?d?d?d?d?d'   # mask attack
+  ```
+- **[`install_to_sd.sh`](install_to_sd.sh)** — deploys the plugin (file +
+  wordlist + config block) straight onto a Pwnagotchi SD card that's
+  currently mounted on your workstation (e.g. via a card reader), as an
+  alternative to the SSH/plugin-manager install paths above. Useful when the
+  Pi isn't reachable over the network yet. Adjust the hardcoded paths at the
+  top of the script (`SRC`, `ROOT`) for your setup before running.
+
+Both `gui.py` and `pull_and_crack.sh` never touch anything on the SD card
+beyond reading the `.pcap` files — all conversion/cracking happens in a
+local working directory, so the card can be ejected again as soon as the
+"Converting..." step finishes.
+
+The same responsible-use rule applies here as everywhere else in this repo:
+only crack handshakes for networks you own or are explicitly authorised to
+test. `crack_history.json`, `*.potfile`, pulled pcaps and `rockyou.txt` are
+all git-ignored on purpose — they can contain real captured traffic and real
+recovered passwords for networks that aren't yours, and must never be
+committed.
 
 ---
 

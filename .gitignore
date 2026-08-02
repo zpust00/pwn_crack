@@ -1,11 +1,18 @@
-# local artifacts
+# local artifacts (may contain real captured/cracked WiFi data - never commit)
 *.potfile
 *.db
 *.cracked
-top50k.txt
 *.pcap
 *.pcapng
 *.hc22000
+*.22000
+top50k.txt
+top100k.txt
+crack_history.json
+pulled_*/
+gui_run_*/
+rockyou.txt
+rockyou.txt.tar.gz
 
 # python
 __pycache__/
@@ -17,3 +24,6 @@ venv/
 .vscode/
 .idea/
 .DS_Store
+
+# personal/local wordlist tuning — not published
+si_extras.txt
