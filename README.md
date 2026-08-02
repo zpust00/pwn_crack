@@ -71,6 +71,32 @@ on_ui_update → shows net/key lines, cycling every 5s
 
 ## Installation
 
+### Via the Pwnagotchi plugin manager (recommended — this repo as a source)
+
+Add this repo to your Pwnagotchi's plugin sources, then install `autocrack`
+by name — no manual file copying.
+
+1. Add the repo to `main.custom_plugin_repos` in `/etc/pwnagotchi/config.toml`:
+   ```toml
+   main.custom_plugin_repos = [
+       "https://github.com/zpust00/pwn_crack/archive/main.zip",
+   ]
+   ```
+2. Update the plugin index, then install and enable:
+   ```bash
+   sudo pwnagotchi plugins update
+   sudo pwnagotchi plugins list          # 'autocrack' should now appear
+   sudo pwnagotchi plugins install autocrack
+   sudo pwnagotchi plugins enable autocrack
+   ```
+3. Install runtime deps (if not already present), add the options block from
+   [`config.example.toml`](config.example.toml) to your config, put a wordlist at
+   the configured path, then restart:
+   ```bash
+   sudo apt install -y aircrack-ng python3-scapy
+   sudo systemctl restart pwnagotchi
+   ```
+
 ### Quick (script)
 
 ```bash
