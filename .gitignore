@@ -9,6 +9,7 @@
 top50k.txt
 top100k.txt
 crack_history.json
+cracked_passwords.txt
 pulled_*/
 gui_run_*/
 rockyou.txt

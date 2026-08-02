@@ -188,16 +188,26 @@ workstation) support this:
 
 **Requirements:** `sudo apt install hashcat hcxtools python3-tk`
 
+![gui.py screenshot](screenshot.png)
+
 - **[`gui.py`](gui.py)** — a small Tkinter GUI. Point it at a mounted
   Pwnagotchi SD card (it auto-detects one by looking for
   `*/etc/pwnagotchi/config.toml` under `/media/*/*`) or a folder of pulled
   pcaps. Pick exactly which captured network(s) to target, choose an attack
   (wordlist + rule, mask/brute-force with a charset builder, hybrid
-  wordlist+mask, or raw custom `hashcat` arguments), and run it — with live
-  output and a persistent `crack_history.json` of everything cracked so far.
+  wordlist+mask, or raw custom `hashcat` arguments), and run it:
   ```bash
   python3 gui.py
   ```
+  - Live output plus a real progress bar (parsed from `hashcat`'s
+    `--machine-readable` status stream).
+  - Every cracked network is recorded in both a persistent
+    `crack_history.json` (shown in the GUI, dedup'd) and a plain
+    append-only `cracked_passwords.txt` (kept even if the JSON is ever
+    reset — the one file you'd grep/glance at later).
+  - The per-run working directory (extracted `.22000` hash file) is
+    deleted automatically once results are saved, so nothing accumulates
+    on disk run after run.
 - **[`pull_and_crack.sh`](pull_and_crack.sh)** — the same pull-convert-crack
   pipeline as a headless CLI script, useful for automation:
   ```bash
@@ -209,8 +219,9 @@ workstation) support this:
   wordlist + config block) straight onto a Pwnagotchi SD card that's
   currently mounted on your workstation (e.g. via a card reader), as an
   alternative to the SSH/plugin-manager install paths above. Useful when the
-  Pi isn't reachable over the network yet. Adjust the hardcoded paths at the
-  top of the script (`SRC`, `ROOT`) for your setup before running.
+  Pi isn't reachable over the network yet. Auto-detects the mounted card (or
+  pass its root path as an argument) and that card's own handshakes
+  directory, so it works unmodified for any pwnagotchi.
 
 Both `gui.py` and `pull_and_crack.sh` never touch anything on the SD card
 beyond reading the `.pcap` files — all conversion/cracking happens in a

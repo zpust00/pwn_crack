@@ -5,10 +5,12 @@ custom args), watch live progress, and keep a history of cracked
 networks. No external deps beyond tkinter + hashcat/hcxtools installed."""
 
 import os
+import re
 import sys
 import glob
 import json
 import shlex
+import shutil
 import subprocess
 import threading
 import queue
@@ -18,10 +20,14 @@ from tkinter import ttk, filedialog, messagebox
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 HISTORY_PATH = os.path.join(BASE, "crack_history.json")
+CRACKED_TXT = os.path.join(BASE, "cracked_passwords.txt")
 POTFILE = os.path.join(BASE, "hashcat.potfile")
 DEFAULT_WORDLIST = os.path.join(BASE, "top100k.txt")
 ROCKYOU = os.path.join(BASE, "rockyou.txt")
 RULES_DIR = "/usr/share/hashcat/rules"
+
+PROGRESS_RE = re.compile(r"PROGRESS\t(\d+)\t(\d+)")
+RECHASH_RE = re.compile(r"RECHASH\t(\d+)\t(\d+)")
 
 CHARSETS = {
     "lower": "abcdefghijklmnopqrstuvwxyz",
@@ -84,6 +90,24 @@ def save_history(hist):
         json.dump(hist, f, indent=2)
 
 
+def append_cracked_txt(entry):
+    """Human-readable, append-only record of every cracked password (never
+    overwritten, so it survives even if crack_history.json is ever reset)."""
+    is_new_file = not os.path.exists(CRACKED_TXT)
+    with open(CRACKED_TXT, "a") as f:
+        if is_new_file:
+            f.write("# time                 ssid                              bssid          password\n")
+        f.write(f"{entry['time']}   {entry['ssid']:<32}  {entry['bssid']}  {entry['password']}\n")
+
+
+def cleanup_old_runs():
+    """gui_run_* working dirs only hold intermediate hash files — once a
+    session's results are saved to history/txt, the dir is disposable."""
+    for d in glob.glob(os.path.join(BASE, "gui_run_*")):
+        if os.path.isdir(d):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def count_lines(path):
     try:
         with open(path, "rb") as f:
@@ -102,7 +126,10 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("pwn_crack — hashcat GUI")
-        root.geometry("1020x760")
+        root.geometry("1060x920")
+        root.minsize(900, 700)
+
+        cleanup_old_runs()
 
         self.handshakes_dir = find_handshakes_dir()
         self.check_vars = {}
@@ -272,6 +299,16 @@ class App:
         self.status_var = tk.StringVar(value="idle")
         ttk.Label(left, textvariable=self.status_var, foreground="green").pack(anchor="w")
 
+        self.progress_var = tk.DoubleVar(value=0)
+        self.progress_bar = ttk.Progressbar(left, orient="horizontal", mode="determinate",
+                                             variable=self.progress_var, maximum=100)
+        self.progress_bar.pack(fill="x", pady=(4, 0))
+        self.progress_label_var = tk.StringVar(value="")
+        ttk.Label(left, textvariable=self.progress_label_var, foreground="gray").pack(anchor="w")
+
+        ttk.Label(left, text=f"All cracked passwords also saved to: {os.path.basename(CRACKED_TXT)}",
+                  foreground="gray").pack(anchor="w", pady=(6, 0))
+
         right = ttk.Panedwindow(main, orient="vertical")
         main.add(right, weight=2)
 
@@ -363,14 +400,22 @@ class App:
                 h.get("password", ""), h.get("attack", h.get("wordlist", ""))))
 
     def _log(self, line):
-        self.log_queue.put(line)
+        self.log_queue.put(("log", line))
+
+    def _progress(self, pct, text):
+        self.log_queue.put(("progress", (pct, text)))
 
     def _poll_log(self):
         try:
             while True:
-                line = self.log_queue.get_nowait()
-                self.log_text.insert("end", line + "\n")
-                self.log_text.see("end")
+                kind, payload = self.log_queue.get_nowait()
+                if kind == "log":
+                    self.log_text.insert("end", payload + "\n")
+                    self.log_text.see("end")
+                elif kind == "progress":
+                    pct, text = payload
+                    self.progress_var.set(pct)
+                    self.progress_label_var.set(f"{pct:.1f}%" + (f"  —  {text}" if text else ""))
         except queue.Empty:
             pass
         self.root.after(150, self._poll_log)
@@ -384,7 +429,8 @@ class App:
     def _build_command(self, hashfile):
         """Returns (cmd_list, attack_label) or raises ValueError with a user message."""
         mode = self.mode_var.get()
-        base = ["hashcat", "-m", "22000", "--potfile-path", POTFILE, "-O", hashfile]
+        base = ["hashcat", "-m", "22000", "--potfile-path", POTFILE, "-O", hashfile,
+                "--status", "--status-timer", "2", "--machine-readable"]
 
         if mode == "wordlist":
             wl = self._resolved_wordlist()
@@ -455,6 +501,8 @@ class App:
         self.crack_btn.config(state="disabled")
         self.stop_btn.config(state="normal")
         self.status_var.set("running...")
+        self.progress_var.set(0)
+        self.progress_label_var.set("")
         self.log_text.delete("1.0", "end")
         t = threading.Thread(target=self._crack_worker, args=(selected,), daemon=True)
         t.start()
@@ -479,6 +527,7 @@ class App:
 
         if not os.path.exists(hashfile) or os.path.getsize(hashfile) == 0:
             self._log("[!] No crackable hashes extracted from selection.")
+            shutil.rmtree(workdir, ignore_errors=True)
             self.root.after(0, self._finish)
             return
 
@@ -486,6 +535,7 @@ class App:
             cmd, attack_label = self._build_command(hashfile)
         except ValueError as e:
             self._log(f"[!] {e}")
+            shutil.rmtree(workdir, ignore_errors=True)
             self.root.after(0, self._finish)
             return
 
@@ -493,25 +543,32 @@ class App:
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                       text=True, bufsize=1)
         for line in self.proc.stdout:
-            self._log(line.rstrip())
+            line = line.rstrip()
+            if line.startswith("STATUS\t"):
+                pm = PROGRESS_RE.search(line)
+                rm = RECHASH_RE.search(line)
+                if pm:
+                    done, total = int(pm.group(1)), int(pm.group(2))
+                    pct = (done / total * 100) if total else 0.0
+                    rec_txt = f"{rm.group(1)}/{rm.group(2)} recovered" if rm else ""
+                    self._progress(pct, rec_txt)
+            else:
+                self._log(line)
         self.proc.wait()
+        self._progress(100.0, "done")
 
         self._log("[*] Checking results...")
         show = subprocess.run(["hashcat", "-m", "22000", "--potfile-path", POTFILE,
                                 "--show", hashfile], capture_output=True, text=True)
         new_cracks = 0
         for line in show.stdout.splitlines():
-            if ":" not in line:
+            # hashcat --show for -m 22000: hash:apmac:stamac:essid:password
+            fields = line.split(":")
+            if len(fields) < 5:
                 continue
-            hashpart, password = line.rsplit(":", 1)
-            fields = hashpart.split("*")
-            if len(fields) < 6:
-                continue
-            bssid = fields[3]
-            try:
-                ssid = bytes.fromhex(fields[5]).decode(errors="replace")
-            except Exception:
-                ssid = fields[5]
+            bssid = fields[1]
+            ssid = fields[3]
+            password = ":".join(fields[4:])
             entry = {
                 "time": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "ssid": ssid,
@@ -521,14 +578,17 @@ class App:
             }
             if not any(h.get("bssid") == bssid and h.get("password") == password for h in self.history):
                 self.history.append(entry)
+                append_cracked_txt(entry)
                 new_cracks += 1
             self._log(f"    CRACKED {ssid} ({bssid}) -> {password}")
 
         if new_cracks:
             save_history(self.history)
+            self._log(f"[*] {new_cracks} new password(s) appended to {os.path.basename(CRACKED_TXT)}")
         else:
             self._log("[*] Nothing new cracked.")
 
+        shutil.rmtree(workdir, ignore_errors=True)
         self.root.after(0, self._finish)
 
     def _finish(self):
