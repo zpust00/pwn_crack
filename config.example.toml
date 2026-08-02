@@ -1,0 +1,45 @@
+# --- autocrack plugin ---------------------------------------------------------
+# Append these lines to /etc/pwnagotchi/config.toml (adjust paths as needed),
+# then: sudo systemctl restart pwnagotchi
+
+main.plugins.autocrack.enabled = true
+
+# Where Pwnagotchi stores captured handshakes (default is fine on jayofelony).
+main.plugins.autocrack.handshakes_dir = "/root/handshakes"
+
+# EITHER a single combined wordlist file...
+main.plugins.autocrack.wordlist = "/root/wordlists/top50k.txt"
+# ...OR a folder of .txt wordlists (every *.txt in it is tried in order).
+# Leave empty if you only use the single-file option above.
+main.plugins.autocrack.wordlist_folder = ""
+
+# Per-wordlist timeout in seconds. With a <50k list this finishes well under
+# this on a Pi Zero 2W; the timeout is just a safety net so one pcap can never
+# hang the queue.
+main.plugins.autocrack.timeout = 60
+
+# Cracked results: SQLite state (dedup) + human-readable potfile.
+main.plugins.autocrack.db_path = "/root/autocrack.db"
+main.plugins.autocrack.potfile = "/root/handshakes/autocrack_cracked.potfile"
+
+# Display: show SSID on one line and password on the next, cycling through all
+# cracked networks every N seconds.
+main.plugins.autocrack.show_password = true
+main.plugins.autocrack.cycle_seconds = 5
+main.plugins.autocrack.pos_ssid = [5, 91]
+main.plugins.autocrack.pos_pass = [5, 101]
+
+# On startup, re-scan the handshakes dir and crack any pcap not already in the
+# DB. Makes the plugin survive reboots (the in-memory queue is otherwise lost).
+main.plugins.autocrack.rescan_on_start = true
+
+# Show a happy face + "cracked <ssid>!" status for a few seconds on each crack.
+main.plugins.autocrack.celebrate = true
+
+# Optional: delete pcaps that contain no usable handshake material.
+main.plugins.autocrack.delete_uncracked = false
+
+# Web UI (table of cracked networks, with GPS map links) is served automatically
+# at:  http://<your-pwnagotchi>:8080/plugins/autocrack
+# GPS is read from the gps/geo plugin's .gps.json sidecar next to each pcap;
+# enable a GPS plugin if you want coordinates recorded.

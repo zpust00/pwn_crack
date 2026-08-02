@@ -1,0 +1,19 @@
+# local artifacts
+*.potfile
+*.db
+*.cracked
+top50k.txt
+*.pcap
+*.pcapng
+*.hc22000
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# editor / os
+.vscode/
+.idea/
+.DS_Store
