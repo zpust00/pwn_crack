@@ -1,270 +1,222 @@
 # pwnagotchi-autocrack
 
-Offline dictionary attack for [Pwnagotchi](https://github.com/jayofelony/pwnagotchi).
-When Pwnagotchi captures a handshake, this plugin runs a small local wordlist
-(< 50k passwords) against it with `aircrack-ng` and shows any cracked **network
-name + password** on the e-ink display, cycling through all hits every few
-seconds.
+A little [Pwnagotchi](https://github.com/jayofelony/pwnagotchi) plugin I wrote
+that cracks the WiFi handshakes the device already captured — but locally, on
+the Pi itself, instead of uploading them to some online service.
 
-It performs **no active or online attacks**. It only processes `.pcap` files
-that Pwnagotchi (via bettercap) has *already* captured — exactly like the
-`wpa-sec`, `quickdic` and `fast_dictionary` plugins, except cracking happens
-locally instead of being uploaded to an online service.
+The idea is simple: Pwnagotchi wanders around and collects handshakes anyway.
+Plugins like `wpa-sec` then send those to a website to be cracked. I didn't
+really like that (my captures leaving the device), so I made this one run a
+small wordlist against each handshake right there with `aircrack-ng`, and show
+the network name + password on the screen if it finds one. That's it — no
+uploading, no online anything.
 
-> ⚠️ **Responsible use.** Only run this against WiFi networks you own or are
-> explicitly authorised to test. Cracking passwords of networks you don't have
-> permission for is illegal in most jurisdictions. You are responsible for how
-> you use this.
+It does **not** do any active or online attacks. It only touches `.pcap` files
+that bettercap has *already* saved, exactly like `quickdic` / `fast_dictionary`
+do, just offline.
 
----
+> **Please be sensible with this.** Only run it against WiFi you actually own or
+> have permission to test. Cracking other people's networks is illegal pretty
+> much everywhere, and that's on you, not me. I mostly built this to learn how
+> WPA handshakes and `aircrack-ng` work.
 
-## Features
+## What it actually does
 
-- Hooks `on_handshake` and cracks captured handshakes **offline** with `aircrack-ng`.
-- **Non-blocking**: all cracking runs on a background worker thread, so the main
-  Pwnagotchi/bettercap loop never stalls while a wordlist is running.
-- Verifies real handshake material with `scapy` (checks for EAPOL) before wasting
-  time, and extracts SSID/BSSID straight from the pcap.
-- **SQLite state** so the same BSSID is never cracked twice, plus a human-readable
-  potfile.
-- **Startup rescan**: on boot it re-queues any pcap in the handshakes dir that
-  isn't already in the DB, so nothing is lost across reboots.
-- **Web UI** at `http://<pwnagotchi>:8080/plugins/autocrack` — a table of cracked
-  networks (SSID / BSSID / password / GPS / time) with clickable map links.
-- **GPS correlation**: if a GPS/geo plugin is running, coordinates from its
-  `.gps.json` sidecar are stored per crack (great for wardriving / road trips).
-- **Display**: SSID on one line, password on the line below, cycling through every
-  cracked network every `cycle_seconds` (default 5s), with an optional "gotcha"
-  face reaction on each crack.
-- Single combined wordlist **or** a folder of `.txt` wordlists.
+- When a handshake is captured (`on_handshake`) it throws the pcap onto a queue
+  and a background thread does the cracking, so the main Pwnagotchi loop never
+  freezes while a wordlist is running. That non-blocking part was the whole
+  point — my first version stalled the UI and it drove me nuts.
+- Before wasting time it checks the pcap with `scapy` to make sure there's real
+  EAPOL material in there, and grabs the SSID/BSSID out of it.
+- It keeps a small SQLite DB so it never cracks the same network twice, plus a
+  plain-text potfile you can just read.
+- On boot it re-scans the handshakes folder and re-queues anything it hasn't
+  seen yet, so a reboot doesn't lose your queue.
+- There's a tiny web page at `http://<pwnagotchi>:8080/plugins/autocrack` — just
+  a table of what got cracked (SSID / BSSID / password / GPS / time). If you run
+  a GPS plugin it'll even save coordinates, which is fun for road trips.
+- On the display it shows the SSID on one line and the password below it, and
+  cycles through all the cracked ones every few seconds.
 
----
-
-## How it works
+## How it fits together
 
 ```
-bettercap captures handshake
+bettercap captures a handshake
         │
         ▼
-on_handshake(filename, access_point, ...)   ← fast: just enqueues
+on_handshake(...)            ← fast, just adds it to the queue
         │
         ▼
 background worker thread
-   ├─ scapy: confirm EAPOL + read SSID/BSSID
-   ├─ aircrack-ng -w <wordlist> -b <bssid> <pcap>   (per wordlist, with timeout)
-   ├─ on KEY FOUND → store in SQLite + potfile
+   ├─ scapy: is there really an EAPOL handshake? get SSID/BSSID
+   ├─ aircrack-ng -w <wordlist> -b <bssid> <pcap>
+   ├─ if KEY FOUND → save to SQLite + potfile
    └─ push (ssid, password) to the display list
         │
         ▼
-on_ui_update → shows net/key lines, cycling every 5s
+on_ui_update → shows the net/key lines, cycling every 5s
 ```
 
----
+## What you need
 
-## Requirements
+- A working Pwnagotchi. I tested on the `jayofelony` fork.
+- `aircrack-ng` — `apt install aircrack-ng`
+- `scapy` — `apt install python3-scapy` (or `pip3 install scapy`)
 
-- A working Pwnagotchi (tested against the `jayofelony` fork).
-- `aircrack-ng` (`apt install aircrack-ng`)
-- `scapy` (`apt install python3-scapy` or `pip3 install scapy`)
+## Installing it
 
----
+### Easiest: through the Pwnagotchi plugin manager
 
-## Installation
+Add this repo as a plugin source in `/etc/pwnagotchi/config.toml`:
 
-### Via the Pwnagotchi plugin manager (recommended — this repo as a source)
+```toml
+main.custom_plugin_repos = [
+    "https://github.com/zpust00/pwn_crack/archive/main.zip",
+]
+```
 
-Add this repo to your Pwnagotchi's plugin sources, then install `autocrack`
-by name — no manual file copying.
-
-1. Add the repo to `main.custom_plugin_repos` in `/etc/pwnagotchi/config.toml`:
-   ```toml
-   main.custom_plugin_repos = [
-       "https://github.com/zpust00/pwn_crack/archive/main.zip",
-   ]
-   ```
-2. Update the plugin index, then install and enable:
-   ```bash
-   sudo pwnagotchi plugins update
-   sudo pwnagotchi plugins list          # 'autocrack' should now appear
-   sudo pwnagotchi plugins install autocrack
-   sudo pwnagotchi plugins enable autocrack
-   ```
-3. Install runtime deps (if not already present), add the options block from
-   [`config.example.toml`](config.example.toml) to your config, put a wordlist at
-   the configured path, then restart:
-   ```bash
-   sudo apt install -y aircrack-ng python3-scapy
-   sudo systemctl restart pwnagotchi
-   ```
-
-### Quick (script)
+then:
 
 ```bash
-# on the Pwnagotchi:
+sudo pwnagotchi plugins update
+sudo pwnagotchi plugins list          # you should see 'autocrack'
+sudo pwnagotchi plugins install autocrack
+sudo pwnagotchi plugins enable autocrack
+```
+
+After that install the deps, drop in the config from `config.example.toml`, put
+a wordlist where you pointed it, and restart:
+
+```bash
+sudo apt install -y aircrack-ng python3-scapy
+sudo systemctl restart pwnagotchi
+```
+
+### Or just clone and run the script
+
+```bash
 git clone https://github.com/zpust00/pwn_crack
 cd pwn_crack
 sudo ./install.sh
 ```
 
-### Manual
+### Or do it by hand
 
-1. Copy `autocrack.py` to your custom plugins directory:
+1. Copy the plugin in:
    ```bash
    sudo mkdir -p /usr/local/share/pwnagotchi/custom-plugins
    sudo cp autocrack.py /usr/local/share/pwnagotchi/custom-plugins/
    ```
-2. Install deps:
-   ```bash
-   sudo apt install -y aircrack-ng python3-scapy
-   ```
-3. Put a wordlist on the device (see below), e.g. `/root/wordlists/top50k.txt`.
-4. Append the config block from [`config.example.toml`](config.example.toml) to
+2. Install the deps (above).
+3. Put a wordlist on the device, e.g. `/root/wordlists/top50k.txt`.
+4. Paste the block from [`config.example.toml`](config.example.toml) into
    `/etc/pwnagotchi/config.toml`.
-5. Restart:
-   ```bash
-   sudo systemctl restart pwnagotchi
-   ```
+5. `sudo systemctl restart pwnagotchi`.
 
----
+## Config
 
-## Configuration
+Everything lives in [`config.example.toml`](config.example.toml). The ones you
+actually care about:
 
-See [`config.example.toml`](config.example.toml). The important ones:
-
-| Option | Default | Meaning |
+| Option | Default | What it does |
 |---|---|---|
-| `enabled` | – | set `true` to turn the plugin on |
-| `wordlist` | `/root/wordlists/top50k.txt` | single combined wordlist file |
-| `wordlist_folder` | `""` | optional folder of `*.txt` wordlists (each tried in order) |
-| `timeout` | `60` | per-wordlist timeout in seconds (safety net) |
-| `show_password` | `true` | show the cracked password on screen (`false` masks it) |
-| `cycle_seconds` | `5` | how often the display cycles to the next cracked network |
-| `pos_ssid` / `pos_pass` | `[5,91]` / `[5,101]` | screen coordinates of the two lines |
-| `rescan_on_start` | `true` | re-queue existing pcaps on boot (survives reboots) |
-| `celebrate` | `true` | happy face + status message on each crack |
-| `delete_uncracked` | `false` | delete pcaps with no usable handshake |
+| `enabled` | – | `true` to turn it on |
+| `wordlist` | `/root/wordlists/top50k.txt` | your wordlist file |
+| `wordlist_folder` | `""` | a folder of `*.txt` lists instead (tried in order) |
+| `timeout` | `60` | seconds per wordlist, just a safety net |
+| `show_password` | `true` | set `false` if you don't want passwords on the screen |
+| `cycle_seconds` | `5` | how fast the display cycles between cracked networks |
+| `pos_ssid` / `pos_pass` | `[5,91]` / `[5,101]` | where the two lines sit on screen |
+| `rescan_on_start` | `true` | re-queue old pcaps on boot |
+| `celebrate` | `true` | happy face + message when it cracks something |
+| `delete_uncracked` | `false` | delete pcaps that had no usable handshake |
 
-**Display coordinates** depend on your screen. `[5,91]`/`[5,101]` suit a
-2.13" Waveshare V4; if the lines overlap other elements, nudge the `y` values.
+Those screen coordinates are for a 2.13" Waveshare V4, which is what I have. If
+the text overlaps other stuff on your screen, just nudge the `y` values.
 
----
+## Making a wordlist
 
-## Building a wordlist
-
-Use [`build_wordlist.sh`](build_wordlist.sh) to merge a WiFi-specific
-password list and a general top-passwords list from
-[SecLists](https://github.com/danielmiessler/SecLists) with your own local
-extras file (see below):
+Keep it small so it finishes fast on a Pi. I use
+[`build_wordlist.sh`](build_wordlist.sh), which merges a WiFi-specific list and
+a general top-passwords list from
+[SecLists](https://github.com/danielmiessler/SecLists) with an optional local
+extras file:
 
 ```bash
-# on your workstation:
 ./build_wordlist.sh top100k.txt
 scp top100k.txt pi@10.0.0.2:/root/wordlists/top100k.txt
 ```
 
 It looks for a local SecLists checkout first (`$SECLISTS`, default
-`/usr/share/seclists`); if the files aren't there it downloads just the two
-it needs straight from the SecLists repo (set `NO_DOWNLOAD=1` to disable
-that). WPA-PSK passphrases are 8–63 chars, so the script filters out
-anything shorter, dedups, and caps at `MAX` (default 100000, override with
-`MAX=...`).
+`/usr/share/seclists`) and downloads only the two files it needs if they're not
+there (`NO_DOWNLOAD=1` turns that off). WPA passwords are 8–63 chars so it drops
+anything shorter, dedups, and caps at `MAX` (default 100000).
 
-There's no dedicated Slovenian breach-based list in any public collection.
-`build_wordlist.sh` will pick up an optional `si_extras.txt` next to it if
-present (one password per line) — a hand-curated set (names, cities, ISP
-defaults, keyboard patterns, ...) works better than anything pulled from a
-leak. This file is intentionally **not** part of the repo (see
-`.gitignore`) — create your own locally with entries relevant to your
-target; it's never uploaded anywhere by these scripts.
+There's no good public Slovenian password list anywhere, so the script will pick
+up a `si_extras.txt` next to it if you make one (one password per line — names,
+towns, ISP defaults, keyboard patterns, that kind of thing). Honestly a
+hand-made list works better than anything from a leak. That file is
+**git-ignored on purpose** — make your own, it never gets uploaded.
 
----
+## Cracking on your computer instead (hashcat + GPU)
 
-## Workstation cracking (hashcat + GPU)
+`aircrack-ng` on a Pi is CPU-only and slow for big lists, so for anything
+serious I crack on my laptop with `hashcat`. There are a few extra scripts here
+for that — they're **not** part of the plugin, you only run them on your own
+machine.
 
-If your workstation has a GPU, cracking captured handshakes there with
-`hashcat` is much faster than running `aircrack-ng` on the Pi itself. Three
-extra scripts (not part of the Pwnagotchi plugin, run only on your
-workstation) support this:
-
-**Requirements:** `sudo apt install hashcat hcxtools python3-tk`
+You'll need: `sudo apt install hashcat hcxtools python3-tk`
 
 ![gui.py screenshot](screenshot.png)
 
-- **[`gui.py`](gui.py)** — a small Tkinter GUI. Point it at a mounted
-  Pwnagotchi SD card (it auto-detects one by looking for
-  `*/etc/pwnagotchi/config.toml` under `/media/*/*`) or a folder of pulled
-  pcaps. Pick exactly which captured network(s) to target, choose an attack
-  (wordlist + rule, mask/brute-force with a charset builder, hybrid
-  wordlist+mask, or raw custom `hashcat` arguments), and run it:
-  ```bash
-  python3 gui.py
-  ```
-  - Live output plus a real progress bar (parsed from `hashcat`'s
-    `--machine-readable` status stream).
-  - Every cracked network is recorded in both a persistent
-    `crack_history.json` (shown in the GUI, dedup'd) and a plain
-    append-only `cracked_passwords.txt` (kept even if the JSON is ever
-    reset — the one file you'd grep/glance at later).
-  - The per-run working directory (extracted `.22000` hash file) is
-    deleted automatically once results are saved, so nothing accumulates
-    on disk run after run.
-- **[`pull_and_crack.sh`](pull_and_crack.sh)** — the same pull-convert-crack
-  pipeline as a headless CLI script, useful for automation:
+- **[`gui.py`](gui.py)** — a small Tkinter GUI. Point it at a mounted Pwnagotchi
+  SD card (it auto-finds one) or a folder of pcaps, pick which network(s) to
+  target, choose an attack (wordlist+rules, mask/brute-force with a charset
+  builder, hybrid, or raw hashcat args) and go. It has live output, a real
+  progress bar (parsed from hashcat's machine-readable status), saves every hit
+  to `crack_history.json` and an append-only `cracked_passwords.txt`, and
+  cleans up its working files afterwards.
+- **[`pull_and_crack.sh`](pull_and_crack.sh)** — same pull → convert → crack
+  pipeline but headless, for automation:
   ```bash
   ./pull_and_crack.sh              # default wordlist
-  ./pull_and_crack.sh -r           # + rockyou.txt (auto-downloaded) + best64 rules
+  ./pull_and_crack.sh -r           # + rockyou + best64 rules
   ./pull_and_crack.sh -m '?d?d?d?d?d?d?d?d'   # mask attack
   ```
-- **[`install_to_sd.sh`](install_to_sd.sh)** — deploys the plugin (file +
-  wordlist + config block) straight onto a Pwnagotchi SD card that's
-  currently mounted on your workstation (e.g. via a card reader), as an
-  alternative to the SSH/plugin-manager install paths above. Useful when the
-  Pi isn't reachable over the network yet. Auto-detects the mounted card (or
-  pass its root path as an argument) and that card's own handshakes
-  directory, so it works unmodified for any pwnagotchi.
+- **[`install_to_sd.sh`](install_to_sd.sh)** — copies the plugin + wordlist +
+  config straight onto a mounted SD card, for when the Pi isn't on the network
+  yet.
 
-Both `gui.py` and `pull_and_crack.sh` never touch anything on the SD card
-beyond reading the `.pcap` files — all conversion/cracking happens in a
-local working directory, so the card can be ejected again as soon as the
-"Converting..." step finishes.
+Neither `gui.py` nor `pull_and_crack.sh` writes anything to the SD card — they
+only read the pcaps and do everything in a local working dir, so you can eject
+the card as soon as it says "Converting...". And again: `crack_history.json`,
+potfiles, pulled pcaps and rockyou are all git-ignored because they can hold
+real traffic and real passwords — don't commit those.
 
-The same responsible-use rule applies here as everywhere else in this repo:
-only crack handshakes for networks you own or are explicitly authorised to
-test. `crack_history.json`, `*.potfile`, pulled pcaps and `rockyou.txt` are
-all git-ignored on purpose — they can contain real captured traffic and real
-recovered passwords for networks that aren't yours, and must never be
-committed.
+## Where the cracked passwords end up
 
----
+- **Screen** — the net/key lines, cycling.
+- **Web page** — `http://<pwnagotchi>:8080/plugins/autocrack`.
+- **Potfile** — `/root/handshakes/autocrack_cracked.potfile` (`bssid \t essid \t password`).
+- **SQLite** — `/root/autocrack.db`, table `results` (has `lat`/`lon` too).
 
-## Where cracked passwords go
+## Known limitations
 
-- **Display**: `net` / `key` lines, cycling every `cycle_seconds`.
-- **Web UI**: `http://<pwnagotchi>:8080/plugins/autocrack` (table with map links).
-- **Potfile**: `/root/handshakes/autocrack_cracked.potfile`
-  (`bssid \t essid \t password` per line).
-- **SQLite**: `/root/autocrack.db` (table `results`, incl. `lat`/`lon`).
-
----
-
-## Notes & limitations
-
-- `aircrack-ng` is CPU-only; a < 50k list is seconds-to-tens-of-seconds on a Pi
-  Zero 2W. For big lists (rockyou etc.) crack offline on a real machine/GPU
-  instead — this plugin is meant for a quick "low-hanging fruit" pass on the go.
-- If you'd rather use `hashcat -m 22000`, the worker is structured so a second
-  backend can be dropped in; PRs welcome.
-- Showing plaintext passwords on the screen is a privacy choice — set
-  `show_password = false` to mask them.
-
----
+- It's CPU-only on the Pi, so a <50k list is fine (seconds to tens of seconds on
+  a Pi Zero 2W) but don't try to run rockyou on it — use the hashcat scripts on
+  a real machine for that. This plugin is meant for a quick "grab the obvious
+  ones" pass while you're out.
+- I wrote the worker so a second backend (`hashcat -m 22000`) could be dropped
+  in later. Haven't done it yet.
+- Showing passwords in plaintext on the display is obviously a privacy thing —
+  set `show_password = false` to hide them.
 
 ## Credits
 
-Inspired by `quickdic.py` (rossmarks.uk) and
+I learned a lot from reading `quickdic.py` (rossmarks.uk),
 [`fast_dictionary`](https://github.com/nothingbutlucas/pwnagotchi_fast_dictionary)
-by nothingbutlucas, and the `wpa-sec` default plugin. Cracking backend:
-[aircrack-ng](https://www.aircrack-ng.org/).
+by nothingbutlucas, and the built-in `wpa-sec` plugin. Cracking is all
+[aircrack-ng](https://www.aircrack-ng.org/) doing the real work.
 
 ## License
 
